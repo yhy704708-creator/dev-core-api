@@ -14,5 +14,13 @@
       "binding": "KV",
       "id": "79352c7793d04161886d09522ef9bb86"
     }
+  ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "dev-core",
+      "database_id": "fcd0f6e5-91cd-454b-8b70-e0fd1ecba121",
+      "migrations_dir": "migrations"
+    }
   ]
 }
