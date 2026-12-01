@@ -1,0 +1,19 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "dev-core-api",
+  "main": "src/index.js",
+  "compatibility_date": "2026-11-01",
+  "observability": { "enabled": true },
+  "vars": {
+    "ALLOWED_ORIGINS": "https://dev.core.kz.ci,http://localhost:8788",
+    "ISSUER": "https://dev-core-api.yhy704708.workers.dev"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "dev-core",
+      "database_id": "PUT_YOUR_D1_ID_HERE",
+      "migrations_dir": "migrations"
+    }
+  ]
+}
