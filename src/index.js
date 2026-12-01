@@ -4,7 +4,7 @@
 import { json, fail, withCors, readJson, bearer } from './http.js';
 import { listApps, createApp, getApp, deleteApp, rotateSecret } from './routes/apps.js';
 import { authorize, token, userinfo } from './routes/oauth.js';
-import { exchange, me as coreMe } from './routes/auth.js';
+import { exchange, me as coreMe, getUser } from './routes/auth.js';
 import { hasDb } from './store.js';
 
 const VERSION = '0.1.0';
@@ -51,6 +51,12 @@ async function route(request, env, path, url) {
 
   if (path === '/v1/auth/me' && method === 'GET') {
     return coreMe(request, env);
+  }
+
+  const userMatch = path.match(/^\/v1\/users\/([A-Za-z0-9_-]{4,64})$/);
+  if (userMatch && method === 'GET') {
+    const row = await getUser(env, userMatch[1]);
+    return row ? json({ ok: true, user: row }) : fail('not_found', 'Unknown user.', 404);
   }
 
   // --- developer apps -------------------------------------------------------

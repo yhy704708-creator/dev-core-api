@@ -2,6 +2,7 @@
 // The client secret never leaves the server; the browser only ever sees a code.
 
 import { json, fail, readJson, bearer } from '../http.js';
+import { hasDb, run, first } from '../store.js';
 
 const CORE = {
   token: 'https://core-account.yhy704708.workers.dev/oauth/token',
@@ -61,6 +62,7 @@ export async function exchange(request, env) {
   }
 
   const user = await fetchUser(env, tokens.access_token);
+  if (user) await saveUser(env, user);
   return json({
     ok: true,
     access_token: tokens.access_token,
@@ -90,4 +92,32 @@ async function fetchUser(env, accessToken) {
   } catch {
     return null;
   }
+}
+
+// Stores the signed-in user so a returning session does not depend on Core
+// Account being reachable for basic display data.
+async function saveUser(env, user) {
+  const sub = user.sub || user.id;
+  if (!sub || !hasDb(env)) return;
+  const now = Date.now();
+  try {
+    await run(env,
+      `INSERT INTO users (sub, username, name, picture, first_seen, last_seen)
+       VALUES (?,?,?,?,?,?)
+       ON CONFLICT(sub) DO UPDATE SET
+         username = excluded.username,
+         name = excluded.name,
+         picture = excluded.picture,
+         last_seen = excluded.last_seen`,
+      [sub, user.username || null, user.name || null, user.picture || null, now, now]);
+  } catch {
+    // A missing table must never break sign-in.
+  }
+}
+
+// GET /v1/users/:sub — display data for a user this app has already seen.
+export async function getUser(env, sub) {
+  if (!hasDb(env)) return null;
+  const row = await first(env, 'SELECT sub, username, name, picture FROM users WHERE sub = ?', [sub]);
+  return row || null;
 }
