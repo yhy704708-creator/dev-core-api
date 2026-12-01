@@ -1,17 +1,13 @@
 // Dev Core API — Cloudflare Worker entrypoint.
 // Routes are intentionally thin; each one lives in src/routes.
 
-import { json, fail, withCors, readJson } from './http.js';
+import { json, fail, withCors, readJson, bearer } from './http.js';
 import { listApps, createApp, getApp, deleteApp, rotateSecret } from './routes/apps.js';
 import { authorize, token, userinfo } from './routes/oauth.js';
+import { exchange, me as coreMe } from './routes/auth.js';
 import { hasDb } from './store.js';
 
 const VERSION = '0.1.0';
-
-function bearer(request) {
-  const auth = request.headers.get('authorization') || '';
-  return auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
-}
 
 // Until Core Account issues real sessions, a shared admin token gates the
 // developer endpoints. Replace this with Core Account session validation.
@@ -46,6 +42,15 @@ async function route(request, env, path, url) {
       db: hasDb(env) ? 'd1' : 'memory',
       issuer: new URL(request.url).origin
     });
+  }
+
+  // --- sign in with Core (this worker is Core Account's OAuth client) --------
+  if (path === '/v1/auth/exchange' && method === 'POST') {
+    return exchange(request, env);
+  }
+
+  if (path === '/v1/auth/me' && method === 'GET') {
+    return coreMe(request, env);
   }
 
   // --- developer apps -------------------------------------------------------

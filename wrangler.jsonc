@@ -6,7 +6,8 @@
     "enabled": true
   },
   "vars": {
-    "ALLOWED_ORIGINS": "https://dev.core.kz.ci,https://*.dev-core-web.pages.dev,https://*.pages.dev,http://localhost:8788,http://127.0.0.1:8788"
+    "ALLOWED_ORIGINS": "https://dev.core.kz.ci,https://*.dev-core-web.pages.dev,https://*.pages.dev,http://localhost:8788,http://127.0.0.1:8788",
+    "CORE_CLIENT_ID": "cc_f6be47f3a1617e81251f"
   },
   "kv_namespaces": [
     {

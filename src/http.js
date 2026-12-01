@@ -72,3 +72,8 @@ export function isHttpsUrl(v) {
     return false;
   }
 }
+
+export function bearer(request) {
+  const auth = request.headers.get('authorization') || '';
+  return auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+}
