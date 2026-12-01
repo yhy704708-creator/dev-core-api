@@ -3,8 +3,9 @@
 // this worker only brokers the handshake.
 
 import { json, fail, readJson, isHttpsUrl } from '../http.js';
-import { authCode, sha256Hex } from '../ids.js';
-import { first, run, hasDb, memoryStore } from '../store.js';
+import { authCode, sha256Hex, sha256Base64Url } from '../ids.js';
+import { first, hasDb, memoryStore } from '../store.js';
+import { putCode, getCode, markCodeUsed } from '../codes.js';
 
 const CODE_TTL_MS = 5 * 60 * 1000;
 
@@ -66,9 +67,7 @@ export async function token(request, env) {
   const secretHash = await sha256Hex(String(client_secret));
   if (secretHash !== app.client_secret_hash) return fail('invalid_client', 'Bad client secret.', 401);
 
-  const record = hasDb(env)
-    ? await first(env, 'SELECT * FROM auth_codes WHERE code = ?', [code])
-    : memoryStore.codes.find((c) => c.code === code) || null;
+  const record = await getCode(env, code);
 
   if (!record) return fail('invalid_grant', 'Unknown code.', 400);
   if (record.used_at) return fail('invalid_grant', 'Code already used.', 400);
@@ -76,16 +75,21 @@ export async function token(request, env) {
   if (record.app_id !== app.id) return fail('invalid_grant', 'Code was issued to another app.', 400);
   if (redirect_uri && record.redirect_uri !== redirect_uri) return fail('invalid_grant', 'redirect_uri mismatch.', 400);
 
-  const verifierHash = await sha256Hex(String(code_verifier));
-  if (record.code_challenge && verifierHash !== record.code_challenge) {
-    return fail('invalid_grant', 'PKCE verification failed.', 400);
+  if (record.code_challenge) {
+    const method = record.code_challenge_method || 'S256';
+    if (method === 'plain') {
+      if (String(code_verifier) !== record.code_challenge) {
+        return fail('invalid_grant', 'PKCE verification failed.', 400);
+      }
+    } else {
+      const verifierHash = await sha256Base64Url(String(code_verifier));
+      if (verifierHash !== record.code_challenge) {
+        return fail('invalid_grant', 'PKCE verification failed.', 400);
+      }
+    }
   }
 
-  if (hasDb(env)) {
-    await run(env, 'UPDATE auth_codes SET used_at = ? WHERE code = ?', [Date.now(), code]);
-  } else {
-    record.used_at = Date.now();
-  }
+  await markCodeUsed(env, code);
 
   // Access token stays opaque here; Core Account issues and validates it.
   return json({
@@ -112,7 +116,7 @@ export async function userinfo(request, env) {
 }
 
 // Helper used by Core Account once the user approves the consent screen.
-export async function issueCode(env, { appId, userId, redirectUri, scopes, challenge }) {
+export async function issueCode(env, { appId, userId, redirectUri, scopes, challenge, challengeMethod = 'S256' }) {
   const code = authCode();
   const row = {
     code,
@@ -124,15 +128,6 @@ export async function issueCode(env, { appId, userId, redirectUri, scopes, chall
     expires_at: Date.now() + CODE_TTL_MS,
     used_at: null
   };
-  if (!hasDb(env)) {
-    memoryStore.codes.push(row);
-  } else {
-    await run(
-      env,
-      `INSERT INTO auth_codes (code, app_id, user_id, redirect_uri, scopes, code_challenge, expires_at)
-       VALUES (?,?,?,?,?,?,?)`,
-      [row.code, row.app_id, row.user_id, row.redirect_uri, row.scopes, row.code_challenge, row.expires_at]
-    );
-  }
+  await putCode(env, row);
   return code;
 }
