@@ -5,7 +5,7 @@
   "compatibility_date": "2026-11-01",
   "observability": { "enabled": true },
   "vars": {
-    "ALLOWED_ORIGINS": "https://dev.core.kz.ci,http://localhost:8788",
+    "ALLOWED_ORIGINS": "https://dev.core.kz.ci,https://*.dev-core-web.pages.dev,https://*.pages.dev,http://localhost:8788,http://127.0.0.1:8788",
     "ISSUER": "https://dev-core-api.yhy704708.workers.dev"
   },
   "d1_databases": [

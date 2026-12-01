@@ -18,12 +18,26 @@ export function allowedOrigins(env) {
     .filter(Boolean);
 }
 
+// An entry may be an exact origin, a suffix pattern like https://*.pages.dev,
+// or * for any origin.
+function originMatches(origin, pattern) {
+  if (!origin) return false;
+  if (pattern === '*') return true;
+  if (pattern === origin) return true;
+  if (pattern.includes('*')) {
+    const [head, tail] = pattern.split('*');
+    return origin.startsWith(head) && origin.endsWith(tail);
+  }
+  return false;
+}
+
 export function corsHeaders(request, env) {
   const origin = request.headers.get('origin') || '';
   const list = allowedOrigins(env);
-  const allow = list.includes(origin) ? origin : list[0] || '';
+  const matched = list.find((p) => originMatches(origin, p)) || '';
+  const allow = !matched ? '' : matched === '*' ? '*' : origin;
   return {
-    'access-control-allow-origin': allow,
+    ...(allow ? { 'access-control-allow-origin': allow } : {}),
     'access-control-allow-methods': 'GET,POST,PATCH,DELETE,OPTIONS',
     'access-control-allow-headers': 'content-type,authorization',
     'access-control-max-age': '86400',
