@@ -44,7 +44,7 @@ async function route(request, env, path, url) {
       service: 'dev-core-api',
       version: VERSION,
       db: hasDb(env) ? 'd1' : 'memory',
-      issuer: env.ISSUER || null
+      issuer: new URL(request.url).origin
     });
   }
 
@@ -94,7 +94,7 @@ async function route(request, env, path, url) {
   if (path === '/v1/oauth/userinfo' && method === 'GET') return userinfo(request, env);
 
   if (path === '/.well-known/openid-configuration') {
-    const base = env.ISSUER || new URL(request.url).origin;
+    const base = new URL(request.url).origin;
     return json({
       issuer: base,
       authorization_endpoint: `${base}/v1/oauth/authorize`,
