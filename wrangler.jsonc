@@ -2,8 +2,16 @@
   "name": "dev-core-api",
   "main": "src/index.js",
   "compatibility_date": "2026-11-01",
-  "observability": { "enabled": true },
+  "observability": {
+    "enabled": true
+  },
   "vars": {
     "ALLOWED_ORIGINS": "https://dev.core.kz.ci,https://*.dev-core-web.pages.dev,https://*.pages.dev,http://localhost:8788,http://127.0.0.1:8788"
-  }
+  },
+  "kv_namespaces": [
+    {
+      "binding": "KV",
+      "id": "79352c7793d04161886d09522ef9bb86"
+    }
+  ]
 }
