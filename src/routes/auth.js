@@ -4,6 +4,7 @@
 import { json, fail, redirect, bearer } from '../http.js';
 import { coreConfig, authorizeUrl, redirectUri, exchangeCode, userinfo } from '../core.js';
 import { createSession, readSession, destroySession, rememberUser } from '../session.js';
+import { getProfile } from './onboarding.js';
 import { put, get, del } from '../kv.js';
 
 const STATE_TTL = 600;
@@ -64,7 +65,8 @@ export async function me(request, env) {
   if (!id) return fail('unauthorized', 'Missing session token.', 401);
   const session = await readSession(env, id);
   if (!session) return fail('unauthorized', 'Session expired.', 401);
-  return json({ ok: true, user: session });
+  const onboarding = await getProfile(env, session.sub).catch(() => ({ completed: false, roles: [], source: null }));
+  return json({ ok: true, user: session, onboarding });
 }
 
 // POST /v1/auth/logout

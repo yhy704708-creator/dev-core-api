@@ -6,6 +6,7 @@ import { hasKv } from './kv.js';
 import { coreConfig } from './core.js';
 import { start, callback, me, logout, config as authConfig } from './routes/auth.js';
 import { listApps, createApp, getApp, deleteApp } from './routes/apps.js';
+import { save as saveOnboarding, ROLES, SOURCES } from './routes/onboarding.js';
 
 const VERSION = '1.0.0';
 
@@ -55,6 +56,11 @@ async function route(request, env, path, url) {
   if (path === '/v1/auth/config' && method === 'GET') return authConfig(request, env);
   if (path === '/v1/auth/logout' && method === 'POST') return logout(request, env);
   if (path === '/v1/me' && method === 'GET') return me(request, env);
+
+  if (path === '/v1/onboarding' && method === 'POST') return saveOnboarding(request, env);
+  if (path === '/v1/onboarding/options' && method === 'GET') {
+    return json({ ok: true, roles: ROLES, sources: SOURCES });
+  }
 
   // --- developer apps -------------------------------------------------------
   if (path === '/v1/apps' && method === 'GET') {
