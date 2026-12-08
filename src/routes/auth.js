@@ -1,123 +1,86 @@
-// "Sign in with Core" — this worker acts as the OAuth *client* of Core Account.
-// The client secret never leaves the server; the browser only ever sees a code.
+// Sign in with Core. The whole handshake happens here, server side:
+//   /auth/start -> Core -> /auth/callback -> session -> back to the site.
 
-import { json, fail, readJson, bearer } from '../http.js';
-import { hasDb, run, first } from '../store.js';
+import { json, fail, redirect, bearer } from '../http.js';
+import { coreConfig, authorizeUrl, redirectUri, exchangeCode, userinfo } from '../core.js';
+import { createSession, readSession, destroySession, rememberUser } from '../session.js';
+import { put, get, del } from '../kv.js';
 
-const CORE = {
-  token: 'https://core-account.yhy704708.workers.dev/oauth/token',
-  userinfo: 'https://core-account.yhy704708.workers.dev/oauth/userinfo'
-};
+const STATE_TTL = 600;
 
-function config(env) {
-  const clientId = env.CORE_CLIENT_ID || '';
-  const clientSecret = env.CORE_CLIENT_SECRET || '';
-  if (!clientId || !clientSecret) return null;
-  return { clientId, clientSecret };
+function randomState() {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-// POST /v1/auth/exchange  { code, redirect_uri }
-export async function exchange(request, env) {
-  const cfg = config(env);
-  if (!cfg) return fail('not_configured', 'CORE_CLIENT_ID or CORE_CLIENT_SECRET is missing.', 503);
+// GET /auth/start
+export async function start(request, env) {
+  const cfg = coreConfig(env);
+  if (!cfg.ready) return fail('not_configured', 'Core client is not configured.', 503);
 
-  const body = await readJson(request);
-  if (!body) return fail('bad_json', 'Body must be JSON.');
-  const code = typeof body.code === 'string' ? body.code.trim() : '';
-  const redirectUri = typeof body.redirect_uri === 'string' ? body.redirect_uri.trim() : '';
-  if (!code) return fail('bad_code', 'code is required.');
-  if (!redirectUri) return fail('bad_redirect', 'redirect_uri is required.');
+  const url = new URL(request.url);
+  const next = url.searchParams.get('next') || '/';
+  const state = randomState();
+  await put(env, 'state:' + state, { next, at: Date.now() }, STATE_TTL);
 
-  const form = new URLSearchParams({
-    grant_type: 'authorization_code',
-    client_id: cfg.clientId,
-    client_secret: cfg.clientSecret,
-    redirect_uri: redirectUri,
-    code
-  });
+  return redirect(authorizeUrl(env, state));
+}
 
-  let tokenRes;
-  try {
-    tokenRes = await fetch(CORE.token, {
-      method: 'POST',
-      headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
-      body: form
-    });
-  } catch {
-    return fail('core_unreachable', 'Could not reach Core Account.', 502);
+// GET /auth/callback?code=&state=
+export async function callback(request, env) {
+  const cfg = coreConfig(env);
+  if (!cfg.ready) return fail('not_configured', 'Core client is not configured.', 503);
+
+  const url = new URL(request.url);
+  const code = url.searchParams.get('code') || '';
+  const state = url.searchParams.get('state') || '';
+  const denied = url.searchParams.get('error');
+
+  if (denied) return redirect(cfg.siteUrl + '/#auth=denied');
+  if (!code) return redirect(cfg.siteUrl + '/#auth=no_code');
+
+  const saved = state ? await get(env, 'state:' + state) : null;
+  if (state && !saved) return redirect(cfg.siteUrl + '/#auth=bad_state');
+  if (saved) await del(env, 'state:' + state);
+
+  const result = await exchangeCode(env, code);
+  if (!result.ok) {
+    return redirect(cfg.siteUrl + '/#auth=failed&reason=' + encodeURIComponent(result.error));
   }
 
-  const raw = await tokenRes.text();
-  let tokens = null;
-  try { tokens = JSON.parse(raw); } catch { tokens = null; }
+  const user = await userinfo(result.tokens.access_token);
+  if (!user) return redirect(cfg.siteUrl + '/#auth=failed&reason=userinfo');
 
-  if (!tokenRes.ok || !tokens || !tokens.access_token) {
-    return json({
-      ok: false,
-      error: 'token_rejected',
-      message: 'Core Account rejected the code.',
-      status: tokenRes.status,
-      detail: tokens || raw.slice(0, 300)
-    }, 400);
-  }
+  const session = await createSession(env, user);
+  await rememberUser(env, user);
 
-  const user = await fetchUser(env, tokens.access_token);
-  if (user) await saveUser(env, user);
+  return redirect(cfg.siteUrl + '/#session=' + encodeURIComponent(session));
+}
+
+// GET /v1/me
+export async function me(request, env) {
+  const id = bearer(request);
+  if (!id) return fail('unauthorized', 'Missing session token.', 401);
+  const session = await readSession(env, id);
+  if (!session) return fail('unauthorized', 'Session expired.', 401);
+  return json({ ok: true, user: session });
+}
+
+// POST /v1/auth/logout
+export async function logout(request, env) {
+  const id = bearer(request);
+  await destroySession(env, id);
+  return json({ ok: true });
+}
+
+// GET /v1/auth/config — what the browser needs to start the flow.
+export async function config(request, env) {
+  const cfg = coreConfig(env);
   return json({
     ok: true,
-    access_token: tokens.access_token,
-    token_type: tokens.token_type || 'Bearer',
-    expires_in: tokens.expires_in ?? null,
-    user
+    configured: cfg.ready,
+    start_url: new URL(request.url).origin + '/auth/start',
+    redirect_uri: redirectUri(env)
   });
-}
-
-// GET /v1/auth/me — proxies Core Account's userinfo with the caller's token.
-export async function me(request, env) {
-  const token = bearer(request);
-  if (!token) return fail('unauthorized', 'Missing bearer token.', 401);
-  const user = await fetchUser(env, token);
-  if (!user) return fail('userinfo_failed', 'Core Account did not return a user.', 502);
-  return json({ ok: true, user });
-}
-
-async function fetchUser(env, accessToken) {
-  try {
-    const res = await fetch(CORE.userinfo, {
-      headers: { authorization: 'Bearer ' + accessToken, accept: 'application/json' }
-    });
-    if (!res.ok) return null;
-    const data = await res.json();
-    return data && data.user ? data.user : data;
-  } catch {
-    return null;
-  }
-}
-
-// Stores the signed-in user so a returning session does not depend on Core
-// Account being reachable for basic display data.
-async function saveUser(env, user) {
-  const sub = user.sub || user.id;
-  if (!sub || !hasDb(env)) return;
-  const now = Date.now();
-  try {
-    await run(env,
-      `INSERT INTO users (sub, username, name, picture, first_seen, last_seen)
-       VALUES (?,?,?,?,?,?)
-       ON CONFLICT(sub) DO UPDATE SET
-         username = excluded.username,
-         name = excluded.name,
-         picture = excluded.picture,
-         last_seen = excluded.last_seen`,
-      [sub, user.username || null, user.name || null, user.picture || null, now, now]);
-  } catch {
-    // A missing table must never break sign-in.
-  }
-}
-
-// GET /v1/users/:sub — display data for a user this app has already seen.
-export async function getUser(env, sub) {
-  if (!hasDb(env)) return null;
-  const row = await first(env, 'SELECT sub, username, name, picture FROM users WHERE sub = ?', [sub]);
-  return row || null;
 }
