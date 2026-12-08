@@ -86,3 +86,20 @@ export async function config(request, env) {
     redirect_uri: redirectUri(env)
   });
 }
+
+// GET /v1/auth/switch — hand back the Core accounts page, wired to come
+// straight back to this app with a fresh code once the user picks an account.
+export async function switchAccount(request, env) {
+  const cfg = coreConfig(env);
+  if (!cfg.ready) return fail('not_configured', 'Core client is not configured.', 503);
+
+  const state = randomState();
+  await put(env, 'state:' + state, { next: '/', switch: true, at: Date.now() }, STATE_TTL);
+
+  const authorize = '/oauth/authorize?client_id=' + encodeURIComponent(cfg.clientId) +
+    '&redirect_uri=' + encodeURIComponent(redirectUri(env)) +
+    '&state=' + encodeURIComponent(state);
+  const url = 'https://account.core.kz.ci/#/accounts?next=' + encodeURIComponent(authorize);
+
+  return json({ ok: true, url });
+}

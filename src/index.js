@@ -4,7 +4,7 @@ import { json, fail, withCors, bearer } from './http.js';
 import { hasDb } from './db.js';
 import { hasKv } from './kv.js';
 import { coreConfig } from './core.js';
-import { start, callback, me, logout, config as authConfig } from './routes/auth.js';
+import { start, callback, me, logout, config as authConfig, switchAccount } from './routes/auth.js';
 import { listApps, createApp, getApp, deleteApp } from './routes/apps.js';
 import { save as saveOnboarding, ROLES, SOURCES } from './routes/onboarding.js';
 
@@ -54,6 +54,7 @@ async function route(request, env, path, url) {
   if (path === '/auth/start' && method === 'GET') return start(request, env);
   if (path === '/auth/callback' && method === 'GET') return callback(request, env);
   if (path === '/v1/auth/config' && method === 'GET') return authConfig(request, env);
+  if (path === '/v1/auth/switch' && method === 'GET') return switchAccount(request, env);
   if (path === '/v1/auth/logout' && method === 'POST') return logout(request, env);
   if (path === '/v1/me' && method === 'GET') return me(request, env);
 
