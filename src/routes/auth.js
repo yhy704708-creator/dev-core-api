@@ -16,11 +16,38 @@ function randomState() {
 }
 
 // GET /auth/start
+/* Only an explicit click may send someone to Core. Every other caller (an old
+   cached script firing on page load, a prefetch, a restored tab) is bounced
+   straight back to the site, so no visitor is ever pushed into sign-in. */
 export async function start(request, env) {
   const cfg = coreConfig(env);
   if (!cfg.ready) return fail('not_configured', 'Core client is not configured.', 503);
 
   const url = new URL(request.url);
+  const intent = url.searchParams.get('intent') === '1';
+
+  if (!intent) {
+    const cookie = request.headers.get('cookie') || '';
+    const seen = Number((cookie.match(/dc_nointent=(\d+)/) || [])[1] || 0);
+    if (seen >= 3) {
+      return new Response(
+        '<!doctype html><html dir="rtl" lang="ar"><meta charset="utf-8">' +
+        '<title>ديف كور</title><body style="font:16px/1.7 system-ui;padding:40px;text-align:center">' +
+        '<p>تسجيل الدخول بيبدأ من زر «تسجيل الدخول» في الموقع.</p>' +
+        '<p><a href="' + cfg.siteUrl + '/">ارجع للموقع</a></p></body></html>',
+        { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } }
+      );
+    }
+    return new Response(null, {
+      status: 302,
+      headers: {
+        location: cfg.siteUrl + '/',
+        'set-cookie': 'dc_nointent=' + (seen + 1) + '; Path=/auth/start; Max-Age=30; SameSite=Lax',
+        'cache-control': 'no-store'
+      }
+    });
+  }
+
   const next = url.searchParams.get('next') || '/';
   const silent = url.searchParams.get('prompt') === 'none';
   const state = randomState();
