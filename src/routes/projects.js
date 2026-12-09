@@ -54,6 +54,7 @@ function publicProject(row, withSecret) {
     terms_url: row.terms_url || '',
     authorized_domains: parseList(row.authorized_domains),
     scopes: parseList(row.scopes),
+    test_users: parseList(row.test_users),
     status: row.status,
     client_id: row.client_id,
     created_at: row.created_at,
@@ -176,6 +177,14 @@ export async function update(request, env, id) {
   }
   for (const key of ['homepage', 'support_email', 'logo_url', 'privacy_url', 'terms_url']) {
     if (typeof body[key] === 'string') put(key, body[key].trim());
+  }
+  if (Array.isArray(body.test_users)) {
+    const list = body.test_users
+      .filter((e) => typeof e === 'string' && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e.trim()))
+      .map((e) => e.trim().toLowerCase());
+    const unique = [...new Set(list)];
+    if (unique.length > 200) return fail('too_many_testers', 'The testing list is capped at 200 users.');
+    put('test_users', JSON.stringify(unique));
   }
   if (Array.isArray(body.scopes)) {
     const sc = body.scopes.filter((s) => SCOPES.includes(s));

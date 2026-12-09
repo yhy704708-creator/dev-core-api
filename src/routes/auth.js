@@ -22,9 +22,18 @@ export async function start(request, env) {
 
   const url = new URL(request.url);
   const next = url.searchParams.get('next') || '/';
+  const silent = url.searchParams.get('prompt') === 'none';
   const state = randomState();
-  await put(env, 'state:' + state, { next, at: Date.now() }, STATE_TTL);
+  await put(env, 'state:' + state, { next, silent, at: Date.now() }, STATE_TTL);
 
+  if (silent) {
+    // the Core session lives on the account UI, so ask it there to stay quiet
+    const quiet = 'https://account.core.kz.ci/#/oauth/authorize?client_id=' +
+      encodeURIComponent(cfg.clientId) +
+      '&redirect_uri=' + encodeURIComponent(redirectUri(env)) +
+      '&state=' + encodeURIComponent(state) + '&prompt=none';
+    return redirect(quiet);
+  }
   return redirect(authorizeUrl(env, state));
 }
 
@@ -38,7 +47,13 @@ export async function callback(request, env) {
   const state = url.searchParams.get('state') || '';
   const denied = url.searchParams.get('error');
 
-  if (denied) return redirect(cfg.siteUrl + '/#auth=denied');
+  const saved0 = state ? await get(env, 'state:' + state) : null;
+  const back0 = (saved0 && typeof saved0.next === 'string' && saved0.next.startsWith('/') && !saved0.next.startsWith('//'))
+    ? saved0.next : '/';
+  if (denied) {
+    if (saved0) await del(env, 'state:' + state);
+    return redirect(cfg.siteUrl + back0 + '#auth=' + (denied === 'login_required' ? 'login_required' : 'denied'));
+  }
   if (!code) return redirect(cfg.siteUrl + '/#auth=no_code');
 
   const saved = state ? await get(env, 'state:' + state) : null;
@@ -56,7 +71,9 @@ export async function callback(request, env) {
   const session = await createSession(env, user);
   await rememberUser(env, user);
 
-  return redirect(cfg.siteUrl + '/#session=' + encodeURIComponent(session));
+  const back = (saved && typeof saved.next === 'string' && saved.next.startsWith('/') && !saved.next.startsWith('//'))
+    ? saved.next : '/';
+  return redirect(cfg.siteUrl + back + '#session=' + encodeURIComponent(session));
 }
 
 // GET /v1/me
