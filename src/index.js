@@ -5,6 +5,7 @@ import { hasDb } from './db.js';
 import { hasKv } from './kv.js';
 import { coreConfig } from './core.js';
 import { start, callback, me, logout, config as authConfig, switchAccount } from './routes/auth.js';
+import * as projects from './routes/projects.js';
 import { listApps, createApp, getApp, deleteApp } from './routes/apps.js';
 import { save as saveOnboarding, ROLES, SOURCES } from './routes/onboarding.js';
 
@@ -59,6 +60,17 @@ async function route(request, env, path, url) {
   if (path === '/v1/me' && method === 'GET') return me(request, env);
 
   if (path === '/v1/onboarding' && method === 'POST') return saveOnboarding(request, env);
+  // --- core auth projects ---------------------------------------------------
+  if (path === '/v1/projects' && method === 'GET') return projects.list(request, env);
+  if (path === '/v1/projects' && method === 'POST') return projects.create(request, env);
+  const projectMatch = path.match(/^\/v1\/projects\/([A-Za-z0-9-]{8,64})$/);
+  if (projectMatch) {
+    const id = projectMatch[1];
+    if (method === 'GET') return projects.get(request, env, id);
+    if (method === 'PATCH') return projects.update(request, env, id);
+    if (method === 'DELETE') return projects.remove(request, env, id);
+  }
+
   if (path === '/v1/onboarding/options' && method === 'GET') {
     return json({ ok: true, roles: ROLES, sources: SOURCES });
   }
