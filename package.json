@@ -1,0 +1,17 @@
+{
+  "name": "dev-core-api",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Core Stream — backend Worker: Core Account sign-in, Google (Drive/YouTube/Sheets), uploads, direct links, embed player.",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "db:init": "wrangler d1 execute dev-core --remote --file=./schema.sql",
+    "db:local": "wrangler d1 execute dev-core --local --file=./schema.sql",
+    "tail": "wrangler tail"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}

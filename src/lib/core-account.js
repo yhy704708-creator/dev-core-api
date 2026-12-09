@@ -1,0 +1,127 @@
+// Core Stream — Core Account OAuth (authorization code flow).
+//
+// The client secret lives only here, as a Worker secret, never in the page.
+// The browser gets a short code, hands it to us, and gets a session token back.
+// Nothing about the account is trusted from the page.
+
+import { kvGet, kvPut, kvDelete, token } from './store.js';
+
+const DEFAULT_BASE = 'https://core-account.yhy704708.workers.dev';
+const STATE_TTL = 600;
+
+function trim(value) {
+  return String(value || '').replace(/\/+$/, '');
+}
+
+export function config(env) {
+  const base = trim(env.CORE_ACCOUNT_BASE || DEFAULT_BASE);
+  return {
+    base,
+    authorize: trim(env.CORE_ACCOUNT_AUTHORIZE_URL || base + '/oauth/authorize'),
+    token: trim(env.CORE_ACCOUNT_TOKEN_URL || base + '/oauth/token'),
+    userinfo: trim(env.CORE_ACCOUNT_VERIFY_URL || base + '/oauth/userinfo'),
+    clientId: env.CORE_ACCOUNT_CLIENT_ID || '',
+    clientSecret: env.CORE_ACCOUNT_CLIENT_SECRET || env.CORE_CLIENT_SECRET || '',
+    redirectUri: String(env.CORE_ACCOUNT_REDIRECT_URI || ''),
+  };
+}
+
+export function configured(env) {
+  const c = config(env);
+  return Boolean(c.clientId && c.clientSecret && c.redirectUri);
+}
+
+export function authorizeUrl(env, state, prompt) {
+  const c = config(env);
+  const q = new URLSearchParams({
+    client_id: c.clientId,
+    redirect_uri: c.redirectUri,
+    state,
+  });
+  if (prompt) q.set('prompt', prompt);
+  return c.authorize + '?' + q.toString();
+}
+
+// One time state, kept in KV so the callback cannot be replayed.
+export async function openState(env, next) {
+  const state = token(24);
+  await kvPut(env, 'oa:' + state, { next: next || '/' }, STATE_TTL);
+  return state;
+}
+
+export async function takeState(env, state) {
+  if (!state) return null;
+  const raw = await kvGet(env, 'oa:' + state);
+  if (!raw) return null;
+  await kvDelete(env, 'oa:' + state);
+  return raw;
+}
+
+export async function exchangeCode(env, code) {
+  const c = config(env);
+  if (!configured(env)) return { error: 'core_account_not_configured' };
+
+  const form = new URLSearchParams({
+    grant_type: 'authorization_code',
+    client_id: c.clientId,
+    client_secret: c.clientSecret,
+    redirect_uri: c.redirectUri,
+    code,
+  });
+
+  let res;
+  try {
+    res = await fetch(c.token, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+      body: form.toString(),
+    });
+  } catch {
+    return { error: 'core_account_unreachable' };
+  }
+
+  let data = {};
+  try {
+    data = await res.json();
+  } catch {
+    data = {};
+  }
+
+  if (!res.ok || data.error || !data.access_token) {
+    return { error: data.error || 'core_account_rejected' };
+  }
+  return { token: data.access_token, expiresIn: data.expires_in || null };
+}
+
+export async function userinfo(env, rawToken) {
+  const c = config(env);
+  let res;
+  try {
+    res = await fetch(c.userinfo, {
+      headers: { Authorization: 'Bearer ' + rawToken, Accept: 'application/json' },
+    });
+  } catch {
+    return { error: 'core_account_unreachable' };
+  }
+  if (!res.ok) return { error: 'core_account_rejected' };
+
+  let data = {};
+  try {
+    data = await res.json();
+  } catch {
+    return { error: 'core_account_bad_payload' };
+  }
+
+  const account = data.account || data.user || data;
+  const sub = account.sub || account.id || account.user_id;
+  if (!sub) return { error: 'core_account_bad_payload' };
+
+  return {
+    provider: 'core-account',
+    providerSub: String(sub),
+    email: account.email || null,
+    username: account.username || account.handle || null,
+    displayName: account.name || account.display_name || account.username || 'Core user',
+    avatarUrl: account.picture || account.avatar_url || null,
+  };
+}

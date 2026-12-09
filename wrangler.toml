@@ -1,0 +1,37 @@
+# DevCore — backend Worker (Core Stream codebase, wired to DevCore).
+# Bindings stay lowercase on purpose: kv and d1.
+name = "dev-core-api"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+
+[vars]
+# Comma separated frontend origins. Add/remove here, never hardcode a domain in code.
+ALLOWED_ORIGINS = "https://dev.core.kz.ci,https://devcore-c6p.pages.dev,http://localhost:8788,http://127.0.0.1:8788"
+SESSION_TTL_DAYS = "30"
+PUBLIC_BASE = "https://dev-core-api.devcore228.workers.dev"
+# Where the page lives. The sign in callback hands the session back here.
+FRONTEND_URL = "https://dev.core.kz.ci"
+# Core Account sign-in. Same provider, our own OAuth client.
+CORE_ACCOUNT_BASE = "https://core-account.yhy704708.workers.dev"
+CORE_ACCOUNT_CLIENT_ID = "cc_f6be47f3a1617e81251f"
+# Registered with Core Account: the site page owns it and forwards to this Worker.
+CORE_ACCOUNT_REDIRECT_URI = "https://dev.core.kz.ci/auth/callback"
+# Google OAuth. The secret and the token encryption key are Worker secrets, never here.
+GOOGLE_REDIRECT_URI = "https://dev-core-api.devcore228.workers.dev/v1/google/callback"
+GOOGLE_SCOPES_CORE = "openid email profile https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/spreadsheets"
+GOOGLE_SCOPES_YT = "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly"
+DIRECT_LINK_TTL_HOURS = "4"
+COBALT_ENABLED = "0"
+PIPED_ENABLED = "0"
+
+[[kv_namespaces]]
+binding = "kv"
+id = "79352c7793d04161886d09522ef9bb86"
+
+[[d1_databases]]
+binding = "d1"
+database_name = "dev-core"
+database_id = "fcd0f6e5-91cd-454b-8b70-e0fd1ecba121"
+
+[triggers]
+crons = ["*/30 * * * *"]
