@@ -1,0 +1,1 @@
+ALTER TABLE projects ADD COLUMN test_users TEXT NOT NULL DEFAULT '[]';

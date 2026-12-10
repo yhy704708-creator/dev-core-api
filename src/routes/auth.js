@@ -1,110 +1,149 @@
-// Core Stream — sign in with Core Account.
+// Sign in with Core. The whole handshake happens here, server side:
+//   /auth/start -> Core -> /auth/callback -> session -> back to the site.
 
-import { ok, fail, redirect, body, str } from '../lib/http.js';
-import * as ca from '../lib/core-account.js';
-import { createSession, destroySession, userFromRequest, publicUser, upsertUser } from '../lib/auth.js';
-import { now } from '../lib/store.js';
+import { json, fail, redirect, bearer } from '../http.js';
+import { coreConfig, authorizeUrl, redirectUri, exchangeCode, userinfo } from '../core.js';
+import { createSession, readSession, destroySession, rememberUser } from '../session.js';
+import { getProfile } from './onboarding.js';
+import { put, get, del } from '../kv.js';
 
-// GET /v1/auth/login?next=/  -> 302 to Core Account
-export async function login(env, request) {
-  if (!ca.configured(env)) {
-    return fail(env, request, 500, 'core_account_not_configured', 'Core Account is not configured on this Worker.');
-  }
+const STATE_TTL = 600;
+
+function randomState() {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+// GET /auth/start
+/* Only an explicit click may send someone to Core. Every other caller (an old
+   cached script firing on page load, a prefetch, a restored tab) is bounced
+   straight back to the site, so no visitor is ever pushed into sign-in. */
+export async function start(request, env) {
+  const cfg = coreConfig(env);
+  if (!cfg.ready) return fail('not_configured', 'Core client is not configured.', 503);
+
   const url = new URL(request.url);
-  const next = str(url.searchParams.get('next') || '/', 300);
-  const state = await ca.openState(env, next);
-  return redirect(ca.authorizeUrl(env, state));
+  const intent = url.searchParams.get('intent') === '1';
+
+  if (!intent) {
+    const cookie = request.headers.get('cookie') || '';
+    const seen = Number((cookie.match(/dc_nointent=(\d+)/) || [])[1] || 0);
+    if (seen >= 3) {
+      return new Response(
+        '<!doctype html><html dir="rtl" lang="ar"><meta charset="utf-8">' +
+        '<title>ديف كور</title><body style="font:16px/1.7 system-ui;padding:40px;text-align:center">' +
+        '<p>تسجيل الدخول بيبدأ من زر «تسجيل الدخول» في الموقع.</p>' +
+        '<p><a href="' + cfg.siteUrl + '/">ارجع للموقع</a></p></body></html>',
+        { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } }
+      );
+    }
+    return new Response(null, {
+      status: 302,
+      headers: {
+        location: cfg.siteUrl + '/',
+        'set-cookie': 'dc_nointent=' + (seen + 1) + '; Path=/auth/start; Max-Age=30; SameSite=Lax',
+        'cache-control': 'no-store'
+      }
+    });
+  }
+
+  const next = url.searchParams.get('next') || '/';
+  const silent = url.searchParams.get('prompt') === 'none';
+  const state = randomState();
+  await put(env, 'state:' + state, { next, silent, at: Date.now() }, STATE_TTL);
+
+  if (silent) {
+    // the Core session lives on the account UI, so ask it there to stay quiet
+    const quiet = 'https://account.core.kz.ci/#/oauth/authorize?client_id=' +
+      encodeURIComponent(cfg.clientId) +
+      '&redirect_uri=' + encodeURIComponent(redirectUri(env)) +
+      '&state=' + encodeURIComponent(state) + '&prompt=none';
+    return redirect(quiet);
+  }
+  return redirect(authorizeUrl(env, state));
 }
 
-// GET /v1/auth/callback?code=&state=
-export async function callback(env, request) {
+// GET /auth/callback?code=&state=
+export async function callback(request, env) {
+  const cfg = coreConfig(env);
+  if (!cfg.ready) return fail('not_configured', 'Core client is not configured.', 503);
+
   const url = new URL(request.url);
-  const code = str(url.searchParams.get('code'), 400);
-  const state = str(url.searchParams.get('state'), 200);
-  const next = (await ca.takeState(env, state))?.next || '/';
+  const code = url.searchParams.get('code') || '';
+  const state = url.searchParams.get('state') || '';
+  const denied = url.searchParams.get('error');
 
-  if (!code) return fail(env, request, 400, 'missing_code', 'Core Account did not return a code.');
+  const saved0 = state ? await get(env, 'state:' + state) : null;
+  const back0 = (saved0 && typeof saved0.next === 'string' && saved0.next.startsWith('/') && !saved0.next.startsWith('//'))
+    ? saved0.next : '/';
+  if (denied) {
+    if (saved0) await del(env, 'state:' + state);
+    return redirect(cfg.siteUrl + back0 + '#auth=' + (denied === 'login_required' ? 'login_required' : 'denied'));
+  }
+  if (!code) return redirect(cfg.siteUrl + '/#auth=no_code');
 
-  const exchanged = await ca.exchangeCode(env, code);
-  if (exchanged.error) {
-    return fail(env, request, 401, exchanged.error, 'Core Account sign in failed.');
+  const saved = state ? await get(env, 'state:' + state) : null;
+  if (state && !saved) return redirect(cfg.siteUrl + '/#auth=bad_state');
+  if (saved) await del(env, 'state:' + state);
+
+  const result = await exchangeCode(env, code);
+  if (!result.ok) {
+    return redirect(cfg.siteUrl + '/#auth=failed&reason=' + encodeURIComponent(result.error));
   }
 
-  const info = await ca.userinfo(env, exchanged.token);
-  if (info.error) return fail(env, request, 401, info.error, 'Core Account sign in failed.');
+  const user = await userinfo(result.tokens.access_token);
+  if (!user) return redirect(cfg.siteUrl + '/#auth=failed&reason=userinfo');
 
-  const user = await upsertUser(env, info);
-  const session = await createSession(env, user.id);
+  const session = await createSession(env, user);
+  await rememberUser(env, user);
 
-  // Hand the session to the page as a fragment: it never reaches a server log.
-  const target = new URL(env.PUBLIC_BASE || url.origin);
-  const front = str(env.FRONTEND_URL || '', 300);
-  const base = front || target.origin + '/auth/done';
-  const hash = new URLSearchParams({ token: session.token, next });
-  return redirect(`${base}#${hash.toString()}`);
+  const back = (saved && typeof saved.next === 'string' && saved.next.startsWith('/') && !saved.next.startsWith('//'))
+    ? saved.next : '/';
+  return redirect(cfg.siteUrl + back + '#session=' + encodeURIComponent(session));
 }
 
-// POST /v1/auth/role  { role }  -> the one question asked on the first visit
-const ROLES = ['developer', 'student', 'teacher'];
-
-export async function setRole(env, request) {
-  const user = await userFromRequest(env, request);
-  if (!user) return fail(env, request, 401, 'unauthorized', 'Sign in first.');
-  const data = await body(request);
-  const role = str(data.role, 20).toLowerCase();
-  if (!ROLES.includes(role)) {
-    return fail(env, request, 400, 'bad_role', 'Choose one of: developer, student, teacher.');
-  }
-  await env.d1
-    .prepare('UPDATE users SET role = ?, updated_at = ? WHERE id = ?')
-    .bind(role, now(), user.id)
-    .run();
-  const fresh = await env.d1.prepare('SELECT * FROM users WHERE id = ?').bind(user.id).first();
-  return ok(env, request, { user: publicUser(fresh) });
-}
-
-const SCOPES = ['videos', 'all'];
-
-// POST /v1/auth/scope  { mode: 'videos' | 'all' }
-// Videos only still needs YouTube; files need Drive as well.
-export async function setScope(env, request) {
-  const user = await userFromRequest(env, request);
-  if (!user) return fail(env, request, 401, 'unauthorized', 'Sign in first.');
-  const data = await body(request);
-  const mode = str(data.mode, 20).toLowerCase();
-  if (!SCOPES.includes(mode)) {
-    return fail(env, request, 400, 'bad_scope', 'Choose one of: videos, all.');
-  }
-  await env.d1
-    .prepare('UPDATE users SET scope_mode = ?, updated_at = ? WHERE id = ?')
-    .bind(mode, now(), user.id)
-    .run();
-  const fresh = await env.d1.prepare('SELECT * FROM users WHERE id = ?').bind(user.id).first();
-  return ok(env, request, { user: publicUser(fresh) });
+// GET /v1/me
+export async function me(request, env) {
+  const id = bearer(request);
+  if (!id) return fail('unauthorized', 'Missing session token.', 401);
+  const session = await readSession(env, id);
+  if (!session) return fail('unauthorized', 'Session expired.', 401);
+  const onboarding = await getProfile(env, session.sub).catch(() => ({ completed: false, roles: [], source: null }));
+  return json({ ok: true, user: session, onboarding });
 }
 
 // POST /v1/auth/logout
-export async function logout(env, request) {
-  const h = request.headers.get('Authorization') || '';
-  const raw = (h.match(/^Bearer\s+(.+)$/i) || [])[1];
-  await destroySession(env, raw ? raw.trim() : '');
-  return ok(env, request, {});
+export async function logout(request, env) {
+  const id = bearer(request);
+  await destroySession(env, id);
+  return json({ ok: true });
 }
 
-// GET /v1/auth/me
-export async function me(env, request) {
-  const user = await userFromRequest(env, request);
-  if (!user) return fail(env, request, 401, 'unauthorized', 'Sign in first.');
-  return ok(env, request, { user: publicUser(user) });
+// GET /v1/auth/config — what the browser needs to start the flow.
+export async function config(request, env) {
+  const cfg = coreConfig(env);
+  return json({
+    ok: true,
+    configured: cfg.ready,
+    start_url: new URL(request.url).origin + '/auth/start',
+    redirect_uri: redirectUri(env)
+  });
 }
 
-// POST /v1/auth/session  { token }  -> trades a raw token for the user (handy for the page)
-export async function session(env, request) {
-  const data = await body(request);
-  const raw = str(data.token, 200);
-  if (!raw) return fail(env, request, 400, 'missing_token', 'No token given.');
-  const fake = new Request(request.url, { headers: { Authorization: 'Bearer ' + raw } });
-  const user = await userFromRequest(env, fake);
-  if (!user) return fail(env, request, 401, 'unauthorized', 'That token is not valid.');
-  return ok(env, request, { user: publicUser(user), issuedAt: now() });
+// GET /v1/auth/switch — hand back the Core accounts page, wired to come
+// straight back to this app with a fresh code once the user picks an account.
+export async function switchAccount(request, env) {
+  const cfg = coreConfig(env);
+  if (!cfg.ready) return fail('not_configured', 'Core client is not configured.', 503);
+
+  const state = randomState();
+  await put(env, 'state:' + state, { next: '/', switch: true, at: Date.now() }, STATE_TTL);
+
+  const authorize = '/oauth/authorize?client_id=' + encodeURIComponent(cfg.clientId) +
+    '&redirect_uri=' + encodeURIComponent(redirectUri(env)) +
+    '&state=' + encodeURIComponent(state);
+  const url = 'https://account.core.kz.ci/#/accounts?next=' + encodeURIComponent(authorize);
+
+  return json({ ok: true, url });
 }

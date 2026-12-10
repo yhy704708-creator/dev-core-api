@@ -1,5 +1,0 @@
-# Copy to .dev.vars for local work. Never commit real values.
-TOKEN_KEY=
-GOOGLE_CLIENT_ID=
-GOOGLE_CLIENT_SECRET=
-CORE_ACCOUNT_CLIENT_SECRET=
